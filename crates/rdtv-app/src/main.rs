@@ -90,18 +90,26 @@ fn run() -> anyhow::Result<()> {
     let mut app = app::App::new(sdl.clone(), store, log_path);
     let mut inputs = Vec::new();
     let frame = Duration::from_millis(16);
+    let heartbeat = Duration::from_secs(1);
+    let mut last_draw = Instant::now() - heartbeat;
     while !app.quit {
         let t0 = Instant::now();
         inputs.clear();
         keys::poll(&mut inputs);
         app.update(std::mem::take(&mut inputs));
         g.ui_scale = app.store.state.settings.ui_scale;
-        app.draw(&mut g);
-        g.canvas.present();
-        // present_vsync paces us; this guards renderers without vsync.
-        let el = t0.elapsed();
-        if el < frame / 2 {
-            std::thread::sleep(frame / 2 - el);
+        if app.needs_redraw() || last_draw.elapsed() >= heartbeat {
+            app.draw(&mut g);
+            g.canvas.present();
+            last_draw = Instant::now();
+            // present_vsync paces us; this guards renderers without vsync.
+            let el = t0.elapsed();
+            if el < frame / 2 {
+                std::thread::sleep(frame / 2 - el);
+            }
+        } else {
+            // Skip redundant full-screen redraws on idle screens / pure HW video overlays.
+            std::thread::sleep(frame);
         }
     }
     app.store.save();

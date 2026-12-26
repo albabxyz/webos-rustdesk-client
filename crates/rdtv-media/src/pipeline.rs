@@ -22,7 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const QUEUE_LEN: usize = 120;
+pub const QUEUE_LEN: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Codec {

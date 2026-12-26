@@ -28,7 +28,15 @@ use hbb_common::{
     tokio::time::timeout,
     AddrMangle, ResultType, Stream,
 };
-use std::{net::SocketAddr, time::Instant};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
+
+/// Timeout for the peer `SignedId` handshake over a direct TCP hole-punch socket when a relay
+/// server is available to fall back to (avoids stalling for the full 18s `READ_TIMEOUT` behind
+/// asymmetric NATs or firewalls that complete TCP without forwarding the peer's handshake).
+const DIRECT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Version string announced to rendezvous servers and hosts. This client implements the
 /// RustDesk 1.5.0 classic transport/login behaviour it was ported from.
@@ -72,9 +80,30 @@ pub enum Target {
     Address(String),
 }
 
+/// Split an optional trailing `/r` or `/R` force-relay suffix (upstream RustDesk convention).
+pub fn strip_relay_suffix(id: &str) -> (&str, bool) {
+    if let Some(base) = id.strip_suffix("/r").or_else(|| id.strip_suffix("/R")) {
+        if !base.is_empty() {
+            return (base, true);
+        }
+    }
+    (id, false)
+}
+
+/// Prefer the relay server returned by the rendezvous response, falling back to the profile's
+/// configured `relay_server` when the response leaves it empty.
+fn resolve_relay_server(from_rendezvous: &str, from_profile: &str) -> String {
+    let r = from_rendezvous.trim();
+    if !r.is_empty() {
+        r.to_owned()
+    } else {
+        from_profile.trim().to_owned()
+    }
+}
+
 impl Target {
     /// Parse using upstream's rules (`hbb_common::is_ip_str` / `is_domain_port_str`).
-    /// Spaces inside IDs are ignored, as the upstream UI does.
+    /// Spaces inside IDs are ignored, as the upstream UI does. A trailing `/r` forces relay.
     pub fn parse(input: &str) -> Option<Target> {
         let s = input.trim();
         if s.is_empty() {
@@ -87,9 +116,11 @@ impl Target {
         if id.is_empty() || id.len() > 64 {
             return None;
         }
-        if !id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_@.:?=".contains(c))
+        let (check, _) = strip_relay_suffix(&id);
+        if check.is_empty()
+            || !check
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_@.:?=".contains(c))
         {
             return None;
         }
@@ -389,6 +420,8 @@ async fn establish_by_id(
     force_relay: bool,
     token: &str,
 ) -> ResultType<Established> {
+    let (peer, suffix_force_relay) = strip_relay_suffix(peer);
+    let force_relay = force_relay || suffix_force_relay;
     let servers = profile.rendezvous_servers();
     if servers.is_empty() {
         bail!("No ID server configured");
@@ -470,17 +503,17 @@ async fn establish_by_id(
                     peer_nat_type = ph.nat_type();
                     is_local = ph.is_local();
                     signed_id_pk = ph.pk.into();
-                    relay_server = ph.relay_server;
+                    relay_server = resolve_relay_server(&ph.relay_server, &profile.relay_server);
                     peer_addr = Some(AddrMangle::decode(&ph.socket_addr));
                     log::info!("Hole punched, peer nat {:?}, local {}", peer_nat_type, is_local);
                     break 'punch;
                 }
                 Some(rendezvous_message::Union::RelayResponse(rr)) => {
-                    log::info!("relay requested from peer, relay_server: {}", rr.relay_server);
+                    let r_server = resolve_relay_server(&rr.relay_server, &profile.relay_server);
+                    log::info!("relay requested from peer, relay_server: {r_server}");
                     start = Instant::now();
                     signed_id_pk = rr.pk().into();
-                    let mut conn =
-                        create_relay(peer, rr.uuid, rr.relay_server, key, my_addr.is_ipv4()).await?;
+                    let mut conn = create_relay(peer, rr.uuid, r_server, key, my_addr.is_ipv4()).await?;
                     log::info!("{:?} used to establish relay connection", start.elapsed());
                     let (peer_pk, secured) = secure_connection(peer, signed_id_pk, key, &mut conn).await?;
                     return Ok(Established {
@@ -515,28 +548,51 @@ async fn establish_by_id(
             Err(e) => log::info!("direct TCP connect failed: {e}"),
         }
     }
-    let (mut conn, route) = match direct {
-        Some(c) => (c, Route::DirectPunch),
-        None => {
-            if relay_server.is_empty() {
-                bail!("Failed to make direct connection to remote desktop");
-            }
-            let c = request_relay(
-                peer,
-                relay_server,
-                &rendezvous_server,
-                !signed_id_pk.is_empty(),
-                key,
+    if let Some(mut conn) = direct {
+        let res = if relay_server.is_empty() {
+            secure_connection(peer, signed_id_pk.clone(), key, &mut conn).await
+        } else {
+            match timeout(
+                DIRECT_HANDSHAKE_TIMEOUT,
+                secure_connection(peer, signed_id_pk.clone(), key, &mut conn),
             )
             .await
-            .map_err(|e| anyhow!("Failed to connect via relay server: {e}"))?;
-            (c, Route::Relay)
+            {
+                Ok(r) => r,
+                Err(_) => Err(anyhow!("direct handshake timed out after {:?}", DIRECT_HANDSHAKE_TIMEOUT)),
+            }
+        };
+        match res {
+            Ok((peer_pk, secured)) => {
+                return Ok(Established {
+                    stream: conn,
+                    route: Route::DirectPunch,
+                    secured,
+                    peer_pk,
+                });
+            }
+            Err(e) if !relay_server.is_empty() => {
+                log::warn!("direct TCP handshake failed ({e}); falling back to relay {relay_server}");
+            }
+            Err(e) => return Err(e),
         }
-    };
+    }
+    if relay_server.is_empty() {
+        bail!("Failed to make direct connection to remote desktop");
+    }
+    let mut conn = request_relay(
+        peer,
+        relay_server,
+        &rendezvous_server,
+        !signed_id_pk.is_empty(),
+        key,
+    )
+    .await
+    .map_err(|e| anyhow!("Failed to connect via relay server: {e}"))?;
     let (peer_pk, secured) = secure_connection(peer, signed_id_pk, key, &mut conn).await?;
     Ok(Established {
         stream: conn,
-        route,
+        route: Route::Relay,
         secured,
         peer_pk,
     })
@@ -583,6 +639,24 @@ mod tests {
         );
         assert_eq!(Target::parse(""), None);
         assert_eq!(Target::parse("bad id!"), None);
+    }
+
+    #[test]
+    fn relay_suffix_and_fallback() {
+        assert_eq!(strip_relay_suffix("1794050488/r"), ("1794050488", true));
+        assert_eq!(strip_relay_suffix("1794050488/R"), ("1794050488", true));
+        assert_eq!(strip_relay_suffix("1794050488"), ("1794050488", false));
+        assert_eq!(strip_relay_suffix("/r"), ("/r", false));
+        assert_eq!(
+            Target::parse("1794 050 488/r"),
+            Some(Target::Id("1794050488/r".into()))
+        );
+        assert_eq!(Target::parse("123/x"), None);
+        assert_eq!(resolve_relay_server("", "relay.example.com"), "relay.example.com");
+        assert_eq!(
+            resolve_relay_server("from-hbbs.example.com", "relay.example.com"),
+            "from-hbbs.example.com"
+        );
     }
 
     #[test]

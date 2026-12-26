@@ -161,6 +161,8 @@ pub struct PeerSettings {
     /// The user ticked "trust this TV" at this computer's 2FA: present the hardware id at
     /// login so the host skips the code (cleared when the host asks for a code again).
     pub trust_2fa: bool,
+    /// Always route this computer through the relay server instead of attempting P2P hole punch.
+    pub force_relay: bool,
 }
 
 impl PeerSettings {
@@ -196,6 +198,7 @@ impl Default for PeerSettings {
             show_remote_cursor: false,
             smooth_motion: true,
             trust_2fa: false,
+            force_relay: false,
         }
     }
 }

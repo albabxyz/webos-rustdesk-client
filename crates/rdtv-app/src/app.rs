@@ -170,6 +170,7 @@ pub struct App {
     pub updates: crate::updates::UpdateState,
     pub lan: LanScan,
     pub online: OnlineStatus,
+    dirty: bool,
 }
 
 /// Leaving the app: stop input at once; disconnect when focus has not come back after this
@@ -336,6 +337,7 @@ impl App {
             updates: Default::default(),
             lan: Default::default(),
             online: Default::default(),
+            dirty: true,
         };
         if app.store.state.settings.check_updates {
             app.updates.start(&app.rt);
@@ -664,7 +666,7 @@ impl App {
             audio_enabled: true,
             client_id: self.store.state.client_id.clone(),
             client_name: crate::platform::client_name(),
-            force_relay: false,
+            force_relay: rec.settings.force_relay,
             hwid: {
                 use rdtv_core::hbb_common::sha2::{Digest, Sha256};
                 Sha256::digest(self.store.state.client_uuid.as_bytes()).to_vec()
@@ -946,7 +948,20 @@ impl App {
 
     // ----- frame -------------------------------------------------------------------------
 
+    /// Whether the UI needs a redraw this frame (skips redundant 60 Hz OpenGL presents when idle).
+    pub fn needs_redraw(&self) -> bool {
+        self.dirty
+            || self.modal.is_some()
+            || self.editor.is_some()
+            || self.toast.is_some()
+            || self.last_input.elapsed() < Duration::from_millis(500)
+            || (self.screen == Screen::Session && self.active.as_ref().is_none_or(|a| a.needs_redraw()))
+    }
+
     pub fn update(&mut self, inputs: Vec<In>) {
+        if !inputs.is_empty() {
+            self.dirty = true;
+        }
         if inputs.iter().any(|i| !matches!(i, In::Focus(_))) {
             self.last_input = Instant::now();
         }
@@ -955,6 +970,7 @@ impl App {
         self.poll_lan();
         self.poll_online();
         while let Ok(m) = self.rx.try_recv() {
+            self.dirty = true;
             match m {
                 AppMsg::Session(g, e) => self.handle_session_event(g, e),
                 AppMsg::Pipeline(g, e) => self.handle_pipeline_event(g, e),
@@ -966,6 +982,7 @@ impl App {
         // Background grace expiry.
         if let Some(t) = self.focus_lost_at {
             if t.elapsed() > BACKGROUND_GRACE && self.active.as_ref().is_some_and(|a| a.connected) {
+                self.dirty = true;
                 if self.store.state.settings.keep_connected_in_background {
                     if let Some(a) = self.active.as_mut() {
                         a.enter_background();
@@ -985,6 +1002,7 @@ impl App {
         // Reconnect schedule.
         let due = matches!(&self.modal, Some(Modal::Reconnecting { next_at, attempt_running: false, .. }) if Instant::now() >= *next_at);
         if due {
+            self.dirty = true;
             self.start_reconnect_attempt();
         }
         if let Some(a) = self.active.as_mut() {
@@ -997,6 +1015,7 @@ impl App {
             .is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(5))
         {
             self.toast = None;
+            self.dirty = true;
         }
     }
 
@@ -1356,6 +1375,7 @@ impl App {
     }
 
     pub fn draw(&mut self, g: &mut Gfx) {
+        self.dirty = false;
         let now = self.now_ms();
         let mut ui = std::mem::take(&mut self.ui);
         {

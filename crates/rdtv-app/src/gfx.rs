@@ -56,9 +56,9 @@ pub struct Gfx {
     pub tc: &'static TextureCreator<WindowContext>,
     regular: Font,
     bold: Font,
-    /// DejaVu Sans, for symbols Inter does not have (⋯ ★ ⌫ ⏎ ⌄ …).
-    fallback: Font,
-    fallback_bold: Font,
+    /// DejaVu Sans, lazily parsed only when a glyph is missing from Inter (⋯ ★ ⌫ ⏎ ⌄ …).
+    fallback: Option<Font>,
+    fallback_bold: Option<Font>,
     glyphs: HashMap<(char, u32, bool), Glyph>,
     circle: Texture<'static>,
     rings: HashMap<(i32, i32), Texture<'static>>,
@@ -85,17 +85,14 @@ impl Gfx {
         let tc: &'static TextureCreator<WindowContext> = Box::leak(Box::new(canvas.texture_creator()));
         let regular = Font::from_bytes(REGULAR_TTF, FontSettings::default()).map_err(anyhow::Error::msg)?;
         let bold = Font::from_bytes(BOLD_TTF, FontSettings::default()).map_err(anyhow::Error::msg)?;
-        let fallback = Font::from_bytes(FALLBACK_TTF, FontSettings::default()).map_err(anyhow::Error::msg)?;
-        let fallback_bold =
-            Font::from_bytes(FALLBACK_BOLD_TTF, FontSettings::default()).map_err(anyhow::Error::msg)?;
         let circle = make_circle(tc, 64)?;
         Ok(Gfx {
             canvas,
             tc,
             regular,
             bold,
-            fallback,
-            fallback_bold,
+            fallback: None,
+            fallback_bold: None,
             glyphs: HashMap::new(),
             circle,
             rings: HashMap::new(),
@@ -208,16 +205,29 @@ impl Gfx {
     fn glyph(&mut self, ch: char, px: f32, bold: bool) -> &Glyph {
         let key = (ch, (px * 4.0) as u32, bold);
         if !self.glyphs.contains_key(&key) {
-            let main = if bold { &self.bold } else { &self.regular };
-            let font = if main.lookup_glyph_index(ch) != 0 || ch == ' ' {
-                main
-            } else if bold {
-                &self.fallback_bold
-            } else {
-                &self.fallback
-            };
             let rpx = px * self.raster_scale;
-            let (m, bitmap) = font.rasterize(ch, rpx);
+            let main_has = ch == ' '
+                || if bold {
+                    self.bold.lookup_glyph_index(ch) != 0
+                } else {
+                    self.regular.lookup_glyph_index(ch) != 0
+                };
+            let (m, bitmap) = if main_has {
+                let main = if bold { &self.bold } else { &self.regular };
+                main.rasterize(ch, rpx)
+            } else {
+                let fb = if bold {
+                    self.fallback_bold.get_or_insert_with(|| {
+                        Font::from_bytes(FALLBACK_BOLD_TTF, FontSettings::default())
+                            .expect("fallback bold font")
+                    })
+                } else {
+                    self.fallback.get_or_insert_with(|| {
+                        Font::from_bytes(FALLBACK_TTF, FontSettings::default()).expect("fallback font")
+                    })
+                };
+                fb.rasterize(ch, rpx)
+            };
             let tex = if m.width > 0 && m.height > 0 {
                 self.tc
                     .create_texture_static(PixelFormatEnum::ABGR8888, m.width as u32, m.height as u32)

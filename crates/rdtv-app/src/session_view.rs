@@ -845,6 +845,22 @@ impl ActiveSession {
         }
     }
 
+    /// Whether the SDL overlay or software video frame needs a redraw this tick.
+    pub fn needs_redraw(&self) -> bool {
+        let hw_presenting = matches!(self.presenting, Some((_, true, _, _)));
+        !hw_presenting
+            || self.toolbar
+            || self.menu != Menu::None
+            || self.osk.is_some()
+            || self.anim.is_some()
+            || self.animate_next
+            || self.banner.is_some()
+            || self.notice.is_some()
+            || self.grab_pointer
+            || self.dpad.iter().any(|&d| d)
+            || !self.pending_cursors.is_empty()
+    }
+
     pub fn tick(&mut self) {
         if let Some(p) = self.press.as_mut() {
             if !p.fired && p.since.elapsed() >= LONG_PRESS {
