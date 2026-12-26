@@ -6,8 +6,14 @@
 set -euo pipefail
 
 FONT_DIR="crates/rdtv-app/assets/fonts"
-if ! command -v pyftsubset >/dev/null 2>&1; then
-    echo "error: pyftsubset (python3-fonttools) not found" >&2
+if command -v pyftsubset >/dev/null 2>&1; then
+    SUBSET=(pyftsubset)
+elif command -v fonttools >/dev/null 2>&1; then
+    SUBSET=(fonttools subset)
+elif python3 -c "import fontTools.subset" >/dev/null 2>&1; then
+    SUBSET=(python3 -m fontTools.subset)
+else
+    echo "error: fonttools subsetter not found (install python3-fonttools or pip install fonttools)" >&2
     exit 1
 fi
 
@@ -17,7 +23,7 @@ for f in Inter-Regular.ttf Inter-SemiBold.ttf DejaVuSans.ttf DejaVuSans-Bold.ttf
     src="$FONT_DIR/$f"
     tmp="$FONT_DIR/.$f.subset"
     before=$(wc -c < "$src")
-    pyftsubset "$src" \
+    "${SUBSET[@]}" "$src" \
         --unicodes="$UNICODES" \
         --name-IDs='*' \
         --layout-features='kern,liga,calt,tnum' \
