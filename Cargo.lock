@@ -2504,7 +2504,7 @@ dependencies = [
 
 [[package]]
 name = "rdtv-app"
-version = "0.1.1"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "cc",
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "rdtv-core"
-version = "0.1.1"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "base",
@@ -2538,7 +2538,7 @@ dependencies = [
 
 [[package]]
 name = "rdtv-media"
-version = "0.1.1"
+version = "0.12.5"
 dependencies = [
  "anyhow",
  "cc",

@@ -950,10 +950,10 @@ impl App {
 
     /// Whether the UI needs a redraw this frame (skips redundant 60 Hz OpenGL presents when idle).
     pub fn needs_redraw(&self) -> bool {
+        let animated_modal =
+            matches!(self.modal, Some(Modal::Connecting { .. } | Modal::Reconnecting { .. }));
         self.dirty
-            || self.modal.is_some()
-            || self.editor.is_some()
-            || self.toast.is_some()
+            || animated_modal
             || self.last_input.elapsed() < Duration::from_millis(500)
             || (self.screen == Screen::Session && self.active.as_ref().is_none_or(|a| a.needs_redraw()))
     }

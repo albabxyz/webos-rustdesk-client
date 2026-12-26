@@ -270,7 +270,7 @@ impl Default for AppSettings {
             prefer_hardware_decoding: true,
             hw_picture_placement: true,
             audio_enabled_default: true,
-            check_updates: true,
+            check_updates: false,
             show_passwords: false,
             grab_keyboard: true,
             grab_mouse: true,
